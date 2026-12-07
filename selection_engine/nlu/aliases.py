@@ -138,7 +138,9 @@ def match_alias(text: str) -> list[dict[str, Any]]:
             op = {"大于": ">", "小于": "<", "以上": ">=", "以下": "<="}.get(generic.group(2), generic.group(2))
             conditions.append((1.0, {"type": "factor", "name": name, "op": op, "value": float(generic.group(3))}))
 
-    industry = re.search(r"([\u4e00-\u9fff]{2,8})(?:行业|股)(?:里|中|的)?", normalized)
+    if re.search(r"10周(?:均)?线(?:上方|以上)", normalized):
+        conditions.append((1.0, {"type": "ma_cross_weekly"}))
+    industry = re.search(r"([\u4e00-\u9fff]{2,8})(?:行业|股(?!票))(?:里|中|的)?", normalized)
     if industry:
         value = industry.group(1)
         for prefix in ("选出", "选择", "我要", "找出", "再加", "筛选"):

@@ -30,8 +30,12 @@ class SelectionSession:
         if self._mock_mode:
             stocks = generate_mock_market()
             self._universe = stocks[:limit] if limit is not None else stocks
-        elif self._data_mode == "local":
-            stocks = database.load_stocks()
+        elif self._data_mode in {"local", "tdx"}:
+            if self._data_mode == "tdx":
+                from .tdx_snapshot import load_stocks
+                stocks = load_stocks()
+            else:
+                stocks = database.load_stocks()
             stocks = [
                 stock
                 for stock in stocks
@@ -78,6 +82,8 @@ class SelectionSession:
 
     def _filter_stocks(self, stocks: list[dict[str, Any]], condition: dict) -> list[dict[str, Any]]:
         """Apply a vector mask for cached factors; use evaluators for other conditions."""
+        if self._data_mode == "tdx" and not self._tdx_supported(condition):
+            return []
         if condition.get("type") == "factor" and stocks:
             name = str(condition["name"])
             values = self._factor_values.get(name, {})
@@ -90,6 +96,15 @@ class SelectionSession:
                 mask = np.isfinite(actual) & (actual.astype(bool) == bool(condition.get("value", True)))
             return [stock for stock, keep in zip(stocks, mask.tolist()) if keep]
         return [stock for stock in stocks if self._matches(stock, condition)]
+
+    @staticmethod
+    def _tdx_supported(condition: dict) -> bool:
+        kind = condition.get("type")
+        return kind in {"industry", "board", "exclude_st", "rps", "ma_cross_weekly",
+                        "ma_deviation_weekly", "volume_ratio"} or (
+            kind == "ma_cross" and condition.get("period", "daily") == "daily"
+            and "ma" in condition and "ma_fast" not in condition
+        )
 
     def remove_at(self, index: int) -> dict:
         """Remove one condition by position and rebuild from the universe."""
@@ -133,7 +148,7 @@ class SelectionSession:
             elif kind == "factor": return False
             elif kind == "exclude_st": return "ST" not in str(stock.get("name", "")).upper()
             elif kind in {"ma_cross", "ma_deviation"}: return False
-        if self._data_mode == "local":
+        if self._data_mode in {"local", "tdx"}:
             if kind == "industry": return str(required(condition, "value")) in str(stock.get("industry") or "")
             elif kind == "board": return stock.get("board") == str(required(condition, "value"))
             elif kind == "ma_cross_weekly":

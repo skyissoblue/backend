@@ -61,7 +61,10 @@ session_names: dict[str, str] = {}
 
 @app.on_event("startup")
 def startup() -> None:
-    start_scheduler()
+    from os import getenv
+
+    if getenv("SELECTION_ENGINE_DATA_MODE", "").lower() != "tdx":
+        start_scheduler()
 
 
 @app.on_event("shutdown")
@@ -248,9 +251,46 @@ def formulas() -> dict[str, Any]:
     return {"total": len(items), "formulas": items}
 
 
+@app.get("/api/stock/{code}/snapshot")
+def stock_snapshot(code: str, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    from os import getenv
+    from .tdx_quotes import snapshot
+
+    if getenv("TDX_REALTIME_ENABLED", "").lower() != "true":
+        raise HTTPException(status_code=503, detail="TDX realtime is not configured")
+    try:
+        return snapshot(code)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="TDX quote unavailable") from error
+
+
 @app.get("/api/stock/{code}/kline")
-def stock_kline(code: str, period: str = Query(default="daily", pattern="^(daily|weekly|monthly|yearly)$"), user: dict = Depends(get_current_user)) -> list[dict[str, Any]]:
-    frame = local_store.load(code)
+def stock_kline(code: str, period: str = Query(default="daily", pattern="^(daily|weekly|monthly|yearly)$"), user: dict = Depends(get_current_user), source: str = Query(default="adjusted", pattern="^(adjusted|tdx_raw|tdx_qfq)$")) -> list[dict[str, Any]]:
+    from os import getenv
+    from pathlib import Path
+    from . import tdx_daily
+
+    if source == "tdx_qfq":
+        import pandas as pd
+
+        dataset = getenv("TDX_DATASET_DIR")
+        if not dataset:
+            raise HTTPException(status_code=503, detail="TDX adjusted dataset is not configured")
+        symbol = _run_engine(tdx_daily.qualify, code)
+        path = Path(dataset) / "qfq" / f"{symbol}.parquet"
+        try:
+            frame = pd.read_parquet(path)
+        except FileNotFoundError as error:
+            raise HTTPException(status_code=404, detail="TDX adjusted kline not found") from error
+    elif source == "tdx_raw" or getenv("SELECTION_ENGINE_DATA_MODE", "").lower() == "tdx":
+        vipdoc = getenv("TDX_VIPDOC_DIR")
+        if not vipdoc:
+            raise HTTPException(status_code=503, detail="TDX daily data is not configured")
+        frame = _run_engine(tdx_daily.load, Path(vipdoc), code)
+    else:
+        frame = local_store.load(code)
     if frame.empty: raise HTTPException(status_code=404, detail="kline not found")
     if period != "daily":
         rules = {"weekly": "W-FRI", "monthly": "ME", "yearly": "YE"}
