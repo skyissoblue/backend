@@ -1,0 +1,124 @@
+"""Persist daily observations for the fixed three-RPS trend screen."""
+from __future__ import annotations
+
+import argparse
+from datetime import date
+import re
+import sys
+
+import numpy as np
+import pandas as pd
+
+from .database import connection
+
+STRATEGY = "rps60-120-200-gt87-close-gt-ma5w-gt-ma10w-v1"
+FIELDS = ["rps200", "rps_120", "rps_60", "close", "ma5w", "ma10w"]
+
+
+def read_history(day: date | None = None) -> dict:
+    with connection() as conn:
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute(
+                "SELECT trade_date, eligible_count, matched_count FROM trend_pool_snapshot "
+                "WHERE strategy=%s ORDER BY trade_date DESC", (STRATEGY,),
+            )
+            history = cursor.fetchall()
+            if not history:
+                return {"history": [], "members": [], "exited": []}
+            days = [row["trade_date"] for row in history]
+            selected = days[0] if day is None else day
+            if selected not in days:
+                raise LookupError("trend pool date not found")
+            index = days.index(selected)
+            previous = days[index + 1] if index + 1 < len(days) else None
+            cursor.execute(
+                "SELECT m.*, COALESCE(s.name,m.symbol) AS name FROM trend_pool_member m "
+                "LEFT JOIN stocks s ON s.code=LEFT(m.symbol,6) "
+                "WHERE m.strategy=%s AND m.trade_date IN (%s,%s) ORDER BY m.rps200 DESC",
+                (STRATEGY, selected, previous),
+            )
+            rows = cursor.fetchall()
+        finally:
+            cursor.close()
+    current = [row for row in rows if row["trade_date"] == selected]
+    prior = [row for row in rows if row["trade_date"] == previous]
+    current_codes = {row["symbol"] for row in current}
+    prior_codes = {row["symbol"] for row in prior}
+    for row in current:
+        row["is_new"] = previous is not None and row["symbol"] not in prior_codes
+    return {"history": history, "date": selected, "previous": previous,
+            "members": current, "exited": [row for row in prior if row["symbol"] not in current_codes]}
+
+
+def save_snapshot(day: date, rows: pd.DataFrame, eligible: int) -> int:
+    prices = rows[FIELDS].apply(pd.to_numeric, errors="raise")
+    valid = (
+        prices[["rps200", "rps_120", "rps_60"]].gt(87).all(axis=1)
+        & prices[["rps200", "rps_120", "rps_60"]].le(100).all(axis=1)
+        & prices.close.gt(prices.ma5w)
+        & prices.ma5w.gt(prices.ma10w)
+        & prices.ma10w.gt(0)
+    )
+    if (eligible <= 0 or eligible < len(rows) or not np.isfinite(prices).all().all()
+            or not valid.all() or rows.symbol.duplicated().any()
+            or not all(isinstance(s, str) and re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", s) for s in rows.symbol)):
+        raise ValueError("invalid trend pool snapshot")
+    with connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS trend_pool_snapshot (
+                    strategy VARCHAR(80) NOT NULL, trade_date DATE NOT NULL,
+                    eligible_count INT NOT NULL, matched_count INT NOT NULL,
+                    PRIMARY KEY (strategy, trade_date)
+                ) ENGINE=InnoDB
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS trend_pool_member (
+                    strategy VARCHAR(80) NOT NULL, trade_date DATE NOT NULL,
+                    symbol VARCHAR(12) NOT NULL, rps200 DOUBLE NOT NULL,
+                    rps120 DOUBLE NOT NULL, rps60 DOUBLE NOT NULL,
+                    close_price DOUBLE NOT NULL, ma5w DOUBLE NOT NULL, ma10w DOUBLE NOT NULL,
+                    PRIMARY KEY (strategy, trade_date, symbol),
+                    FOREIGN KEY (strategy, trade_date)
+                        REFERENCES trend_pool_snapshot (strategy, trade_date)
+                ) ENGINE=InnoDB
+            """)
+            cursor.execute("""
+                INSERT INTO trend_pool_snapshot VALUES (%s,%s,%s,%s)
+                ON DUPLICATE KEY UPDATE eligible_count=VALUES(eligible_count),
+                    matched_count=VALUES(matched_count)
+            """, (STRATEGY, day, eligible, len(rows)))
+            cursor.execute("DELETE FROM trend_pool_member WHERE strategy=%s AND trade_date=%s",
+                           (STRATEGY, day))
+            members = [
+                (STRATEGY, day, symbol, *map(float, metrics))
+                for symbol, metrics in zip(rows.symbol, prices.itertuples(index=False, name=None))
+            ]
+            if members:
+                cursor.executemany("INSERT INTO trend_pool_member VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", members)
+            cursor.execute("SELECT COUNT(*) FROM trend_pool_member WHERE strategy=%s AND trade_date=%s",
+                           (STRATEGY, day))
+            if cursor.fetchone()[0] != len(rows):
+                raise RuntimeError("trend pool row count mismatch")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+    return len(rows)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--through", required=True, type=date.fromisoformat)
+    parser.add_argument("--eligible", required=True, type=int)
+    args = parser.parse_args()
+    count = save_snapshot(args.through, pd.read_csv(sys.stdin), args.eligible)
+    print(f"{args.through}: {count} matches, {args.eligible} eligible")
+
+
+if __name__ == "__main__":
+    main()

@@ -251,6 +251,19 @@ def formulas() -> dict[str, Any]:
     return {"total": len(items), "formulas": items}
 
 
+@app.get("/api/trend-pool")
+def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    from datetime import date
+    from .trend_pool import read_history
+
+    try:
+        return read_history(date.fromisoformat(day) if day is not None else None)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="invalid trading date") from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
 @app.get("/api/stock/{code}/snapshot")
 def stock_snapshot(code: str, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     from os import getenv
