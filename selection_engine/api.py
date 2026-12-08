@@ -285,7 +285,8 @@ def stock_kline(code: str, period: str = Query(default="daily", pattern="^(daily
     from pathlib import Path
     from . import tdx_daily
 
-    if source == "tdx_qfq":
+    tdx_mode = getenv("SELECTION_ENGINE_DATA_MODE", "").lower() == "tdx"
+    if source == "tdx_qfq" or (source == "adjusted" and tdx_mode):
         import pandas as pd
 
         dataset = getenv("TDX_DATASET_DIR")
@@ -297,7 +298,7 @@ def stock_kline(code: str, period: str = Query(default="daily", pattern="^(daily
             frame = pd.read_parquet(path)
         except FileNotFoundError as error:
             raise HTTPException(status_code=404, detail="TDX adjusted kline not found") from error
-    elif source == "tdx_raw" or getenv("SELECTION_ENGINE_DATA_MODE", "").lower() == "tdx":
+    elif source == "tdx_raw":
         vipdoc = getenv("TDX_VIPDOC_DIR")
         if not vipdoc:
             raise HTTPException(status_code=503, detail="TDX daily data is not configured")
