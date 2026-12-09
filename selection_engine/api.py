@@ -267,19 +267,24 @@ def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_
 @app.get("/api/etf-trend")
 def etf_trend(day: str | None = None, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     from datetime import date
-    from os import getenv
-    from pathlib import Path
-    from .etf_trend import screen
+    from .trend_pool import ETF_STRATEGY, read_history
 
     try:
         requested = date.fromisoformat(day) if day is not None else None
     except ValueError as error:
         raise HTTPException(status_code=422, detail="invalid trading date") from error
-    folder = Path(getenv("TDX_DATASET_DIR", "/data/qfq-kline-data")) / "qfq"
     try:
-        return screen(folder, requested)
+        result = read_history(requested, strategy=ETF_STRATEGY)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    history = result["history"]
+    selected = result.get("date")
+    return {
+        "date": selected,
+        "dates": [row["trade_date"] for row in reversed(history)],
+        "eligible_count": next((row["eligible_count"] for row in history if row["trade_date"] == selected), 0),
+        "members": result["members"],
+    }
 
 
 @app.get("/api/stock/{code}/snapshot")

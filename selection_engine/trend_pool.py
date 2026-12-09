@@ -12,16 +12,17 @@ import pandas as pd
 from .database import connection
 
 STRATEGY = "rps60-120-200-gt87-close-gt-ma5w-gt-ma10w-v1"
+ETF_STRATEGY = f"{STRATEGY}-etf"
 FIELDS = ["rps200", "rps_120", "rps_60", "close", "ma5w", "ma10w"]
 
 
-def read_history(day: date | None = None) -> dict:
+def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
     with connection() as conn:
         cursor = conn.cursor(dictionary=True)
         try:
             cursor.execute(
                 "SELECT trade_date, eligible_count, matched_count FROM trend_pool_snapshot "
-                "WHERE strategy=%s ORDER BY trade_date DESC", (STRATEGY,),
+                "WHERE strategy=%s ORDER BY trade_date DESC", (strategy,),
             )
             history = cursor.fetchall()
             if not history:
@@ -36,7 +37,7 @@ def read_history(day: date | None = None) -> dict:
                 "SELECT m.*, COALESCE(s.name,m.symbol) AS name FROM trend_pool_member m "
                 "LEFT JOIN stocks s ON s.code=LEFT(m.symbol,6) "
                 "WHERE m.strategy=%s AND m.trade_date IN (%s,%s) ORDER BY m.rps200 DESC",
-                (STRATEGY, selected, previous),
+                (strategy, selected, previous),
             )
             rows = cursor.fetchall()
         finally:
@@ -51,7 +52,7 @@ def read_history(day: date | None = None) -> dict:
             "members": current, "exited": [row for row in prior if row["symbol"] not in current_codes]}
 
 
-def save_snapshot(day: date, rows: pd.DataFrame, eligible: int) -> int:
+def save_snapshot(day: date, rows: pd.DataFrame, eligible: int, *, strategy: str = STRATEGY) -> int:
     prices = rows[FIELDS].apply(pd.to_numeric, errors="raise")
     valid = (
         prices[["rps200", "rps_120", "rps_60"]].gt(87).all(axis=1)
@@ -89,17 +90,17 @@ def save_snapshot(day: date, rows: pd.DataFrame, eligible: int) -> int:
                 INSERT INTO trend_pool_snapshot VALUES (%s,%s,%s,%s)
                 ON DUPLICATE KEY UPDATE eligible_count=VALUES(eligible_count),
                     matched_count=VALUES(matched_count)
-            """, (STRATEGY, day, eligible, len(rows)))
+            """, (strategy, day, eligible, len(rows)))
             cursor.execute("DELETE FROM trend_pool_member WHERE strategy=%s AND trade_date=%s",
-                           (STRATEGY, day))
+                           (strategy, day))
             members = [
-                (STRATEGY, day, symbol, *map(float, metrics))
+                (strategy, day, symbol, *map(float, metrics))
                 for symbol, metrics in zip(rows.symbol, prices.itertuples(index=False, name=None))
             ]
             if members:
                 cursor.executemany("INSERT INTO trend_pool_member VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", members)
             cursor.execute("SELECT COUNT(*) FROM trend_pool_member WHERE strategy=%s AND trade_date=%s",
-                           (STRATEGY, day))
+                           (strategy, day))
             if cursor.fetchone()[0] != len(rows):
                 raise RuntimeError("trend pool row count mismatch")
             conn.commit()
