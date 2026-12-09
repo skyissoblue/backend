@@ -254,10 +254,10 @@ def formulas() -> dict[str, Any]:
 @app.get("/api/trend-pool")
 def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     from datetime import date
-    from .trend_pool import read_history
+    from .trend_pool import DUAL_STRATEGY, read_history
 
     try:
-        return read_history(date.fromisoformat(day) if day is not None else None)
+        return read_history(date.fromisoformat(day) if day is not None else None, strategy=DUAL_STRATEGY)
     except ValueError as error:
         raise HTTPException(status_code=422, detail="invalid trading date") from error
     except LookupError as error:
@@ -267,14 +267,14 @@ def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_
 @app.get("/api/etf-trend")
 def etf_trend(day: str | None = None, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     from datetime import date
-    from .trend_pool import ETF_STRATEGY, read_history
+    from .trend_pool import DUAL_ETF_STRATEGY, read_history
 
     try:
         requested = date.fromisoformat(day) if day is not None else None
     except ValueError as error:
         raise HTTPException(status_code=422, detail="invalid trading date") from error
     try:
-        result = read_history(requested, strategy=ETF_STRATEGY)
+        result = read_history(requested, strategy=DUAL_ETF_STRATEGY)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     history = result["history"]
@@ -303,16 +303,16 @@ def stock_snapshot(code: str, user: dict = Depends(get_current_user)) -> dict[st
 
 
 @app.get("/api/stock/{code}/kline")
-def stock_kline(code: str, period: str = Query(default="daily", pattern="^(daily|weekly|monthly|yearly)$"), user: dict = Depends(get_current_user), source: str = Query(default="adjusted", pattern="^(adjusted|tdx_raw|tdx_qfq)$")) -> list[dict[str, Any]]:
+def stock_kline(code: str, period: str = Query(default="daily", pattern="^(daily|weekly|monthly|yearly)$"), user: dict = Depends(get_current_user), source: str = Query(default="adjusted", pattern="^(adjusted|tdx_raw|tdx_qfq)$"), through: str | None = None) -> list[dict[str, Any]]:
+    from datetime import date
     from os import getenv
     from pathlib import Path
+    import pandas as pd
     from . import tdx_daily
 
     tdx_mode = getenv("SELECTION_ENGINE_DATA_MODE", "").lower() == "tdx"
     if source == "tdx_qfq" or (source == "adjusted" and tdx_mode):
-        import pandas as pd
-
-        dataset = getenv("TDX_DATASET_DIR")
+        dataset = getenv("TDX_DATASET_DIR", "/data/qfq-kline-data")
         if not dataset:
             raise HTTPException(status_code=503, detail="TDX adjusted dataset is not configured")
         symbol = _run_engine(tdx_daily.qualify, code)
@@ -328,10 +328,21 @@ def stock_kline(code: str, period: str = Query(default="daily", pattern="^(daily
         frame = _run_engine(tdx_daily.load, Path(vipdoc), code)
     else:
         frame = local_store.load(code)
+    cutoff = None
+    if through is not None:
+        try:
+            cutoff = date.fromisoformat(through)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail="invalid K-line cutoff") from error
+        frame = frame.loc[pd.to_datetime(frame.date).dt.date.le(cutoff)]
+        if frame.empty:
+            return []
     if frame.empty: raise HTTPException(status_code=404, detail="kline not found")
     if period != "daily":
         rules = {"weekly": "W-FRI", "monthly": "ME", "yearly": "YE"}
         frame = frame.set_index("date").resample(rules[period]).agg({"open":"first","high":"max","low":"min","close":"last","volume":"sum","amount":"sum"}).dropna(subset=["open","close"]).reset_index()
+        if cutoff is not None:
+            frame["date"] = frame["date"].clip(upper=pd.Timestamp(cutoff))
     return [{"date": row.date.date().isoformat(), "open": float(row.open), "high": float(row.high), "low": float(row.low), "close": float(row.close), "volume": float(row.volume), "amount": float(row.amount)} for row in frame.itertuples()]
 
 

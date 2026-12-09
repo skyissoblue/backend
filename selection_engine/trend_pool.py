@@ -13,10 +13,16 @@ from .database import connection
 
 STRATEGY = "rps60-120-200-gt87-close-gt-ma5w-gt-ma10w-v1"
 ETF_STRATEGY = f"{STRATEGY}-etf"
+DUAL_STRATEGY = "rps20-60-gt85-ma5w-gt-ma10w-gt-ma20w-v1"
+DUAL_ETF_STRATEGY = f"{DUAL_STRATEGY}-etf"
 FIELDS = ["rps200", "rps_120", "rps_60", "close", "ma5w", "ma10w"]
+DUAL_FIELDS = ["rps20", "rps60", "close", "ma5w", "ma10w", "ma20w"]
 
 
 def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
+    dual = strategy in (DUAL_STRATEGY, DUAL_ETF_STRATEGY)
+    table = "trend_pool_dual_member" if dual else "trend_pool_member"
+    order = "m.rps60 DESC, m.rps20 DESC" if dual else "m.rps200 DESC"
     with connection() as conn:
         cursor = conn.cursor(dictionary=True)
         try:
@@ -34,9 +40,9 @@ def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
             index = days.index(selected)
             previous = days[index + 1] if index + 1 < len(days) else None
             cursor.execute(
-                "SELECT m.*, COALESCE(s.name,m.symbol) AS name FROM trend_pool_member m "
+                f"SELECT m.*, COALESCE(s.name,m.symbol) AS name FROM {table} m "
                 "LEFT JOIN stocks s ON s.code=LEFT(m.symbol,6) "
-                "WHERE m.strategy=%s AND m.trade_date IN (%s,%s) ORDER BY m.rps200 DESC",
+                f"WHERE m.strategy=%s AND m.trade_date IN (%s,%s) ORDER BY {order}, m.symbol",
                 (strategy, selected, previous),
             )
             rows = cursor.fetchall()
@@ -53,14 +59,24 @@ def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
 
 
 def save_snapshot(day: date, rows: pd.DataFrame, eligible: int, *, strategy: str = STRATEGY) -> int:
-    prices = rows[FIELDS].apply(pd.to_numeric, errors="raise")
-    valid = (
-        prices[["rps200", "rps_120", "rps_60"]].gt(87).all(axis=1)
-        & prices[["rps200", "rps_120", "rps_60"]].le(100).all(axis=1)
-        & prices.close.gt(prices.ma5w)
-        & prices.ma5w.gt(prices.ma10w)
-        & prices.ma10w.gt(0)
-    )
+    dual = strategy in (DUAL_STRATEGY, DUAL_ETF_STRATEGY)
+    table = "trend_pool_dual_member" if dual else "trend_pool_member"
+    prices = rows[DUAL_FIELDS if dual else FIELDS].apply(pd.to_numeric, errors="raise")
+    if dual:
+        valid = (
+            prices[["rps20", "rps60"]].gt(85).all(axis=1)
+            & prices[["rps20", "rps60"]].le(100).all(axis=1)
+            & prices.ma5w.gt(prices.ma10w)
+            & prices.ma10w.gt(prices.ma20w)
+        )
+    else:
+        valid = (
+            prices[["rps200", "rps_120", "rps_60"]].gt(87).all(axis=1)
+            & prices[["rps200", "rps_120", "rps_60"]].le(100).all(axis=1)
+            & prices.close.gt(prices.ma5w)
+            & prices.ma5w.gt(prices.ma10w)
+            & prices.ma10w.gt(0)
+        )
     if (eligible <= 0 or eligible < len(rows) or not np.isfinite(prices).all().all()
             or not valid.all() or rows.symbol.duplicated().any()
             or not all(isinstance(s, str) and re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", s) for s in rows.symbol)):
@@ -75,7 +91,20 @@ def save_snapshot(day: date, rows: pd.DataFrame, eligible: int, *, strategy: str
                     PRIMARY KEY (strategy, trade_date)
                 ) ENGINE=InnoDB
             """)
-            cursor.execute("""
+            if dual:
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS trend_pool_dual_member (
+                        strategy VARCHAR(80) NOT NULL, trade_date DATE NOT NULL,
+                        symbol VARCHAR(12) NOT NULL, rps20 DOUBLE NOT NULL, rps60 DOUBLE NOT NULL,
+                        close_price DOUBLE NOT NULL, ma5w DOUBLE NOT NULL, ma10w DOUBLE NOT NULL,
+                        ma20w DOUBLE NOT NULL,
+                        PRIMARY KEY (strategy, trade_date, symbol),
+                        FOREIGN KEY (strategy, trade_date)
+                            REFERENCES trend_pool_snapshot (strategy, trade_date)
+                    ) ENGINE=InnoDB
+                """)
+            else:
+                cursor.execute("""
                 CREATE TABLE IF NOT EXISTS trend_pool_member (
                     strategy VARCHAR(80) NOT NULL, trade_date DATE NOT NULL,
                     symbol VARCHAR(12) NOT NULL, rps200 DOUBLE NOT NULL,
@@ -91,15 +120,15 @@ def save_snapshot(day: date, rows: pd.DataFrame, eligible: int, *, strategy: str
                 ON DUPLICATE KEY UPDATE eligible_count=VALUES(eligible_count),
                     matched_count=VALUES(matched_count)
             """, (strategy, day, eligible, len(rows)))
-            cursor.execute("DELETE FROM trend_pool_member WHERE strategy=%s AND trade_date=%s",
+            cursor.execute(f"DELETE FROM {table} WHERE strategy=%s AND trade_date=%s",
                            (strategy, day))
             members = [
                 (strategy, day, symbol, *map(float, metrics))
                 for symbol, metrics in zip(rows.symbol, prices.itertuples(index=False, name=None))
             ]
             if members:
-                cursor.executemany("INSERT INTO trend_pool_member VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", members)
-            cursor.execute("SELECT COUNT(*) FROM trend_pool_member WHERE strategy=%s AND trade_date=%s",
+                cursor.executemany(f"INSERT INTO {table} VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", members)
+            cursor.execute(f"SELECT COUNT(*) FROM {table} WHERE strategy=%s AND trade_date=%s",
                            (strategy, day))
             if cursor.fetchone()[0] != len(rows):
                 raise RuntimeError("trend pool row count mismatch")

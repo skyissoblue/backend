@@ -14,14 +14,14 @@ PERIODS = (60, 120, 200)
 RPS = ["rps_60", "rps_120", "rps200"]
 
 
-def daily_metrics(close):
+def daily_metrics(close, weekly_periods=(5, 10)):
     frame = close.rename("close").to_frame()
     weeks = close.index.to_period("W-FRI")
     weekly = close.groupby(weeks).last()
     for period, column in zip(PERIODS, RPS):
         base = close.shift(period)
         frame[column] = close.div(base.where(base > 0)).sub(1)
-    for period in (5, 10):
+    for period in weekly_periods:
         prior = weekly.shift().rolling(period - 1).sum()
         frame[f"ma{period}w"] = (prior.reindex(weeks).to_numpy() + close) / period
     return frame
