@@ -287,6 +287,29 @@ def etf_trend(day: str | None = None, user: dict = Depends(get_current_user)) ->
     }
 
 
+@app.get("/api/concept-rps")
+def concept_rps(day: str | None = None, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    from datetime import date
+    from os import getenv
+    from pathlib import Path
+    from .concept_rps import read_ranking
+
+    try:
+        requested = date.fromisoformat(day) if day is not None else None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="invalid trading date") from error
+    try:
+        return read_ranking(
+            Path(getenv("TDX_VIPDOC_DIR", "/opt/tdx/vipdoc")),
+            Path(getenv("TDX_CONCEPT_CATALOG", "/data/concept-sector-directory.json")),
+            requested,
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail="concept directory unavailable") from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
 @app.get("/api/stock/{code}/snapshot")
 def stock_snapshot(code: str, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     from os import getenv
