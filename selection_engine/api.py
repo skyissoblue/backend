@@ -254,10 +254,10 @@ def formulas() -> dict[str, Any]:
 @app.get("/api/trend-pool")
 def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     from datetime import date
-    from .trend_pool import DUAL_STRATEGY, read_history
+    from .trend_pool import WEEKLY_STRATEGY, read_history
 
     try:
-        return read_history(date.fromisoformat(day) if day is not None else None, strategy=DUAL_STRATEGY)
+        return read_history(date.fromisoformat(day) if day is not None else None, strategy=WEEKLY_STRATEGY)
     except ValueError as error:
         raise HTTPException(status_code=422, detail="invalid trading date") from error
     except LookupError as error:
