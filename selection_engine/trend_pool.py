@@ -68,14 +68,14 @@ def save_snapshot(day: date, rows: pd.DataFrame, eligible: int, *, strategy: str
     if dual:
         valid = (
             prices.rps60.gt(85)
-            & prices[["rps20", "rps60"]].le(100).all(axis=1)
+            & prices.rps60.le(100)
             & prices.ma5w.gt(prices.ma10w)
             & prices.ma10w.gt(prices.ma20w)
         )
         if strategy in WEEKLY_STRATEGIES:
             valid &= rows[["ma60w", "ma120w", "ma200w"]].lt(prices.ma5w, axis=0).all(axis=1)
         else:
-            valid &= prices.rps20.gt(85)
+            valid &= prices.rps20.gt(85) & prices.rps20.le(100)
     else:
         valid = (
             prices[["rps200", "rps_120", "rps_60"]].gt(87).all(axis=1)
