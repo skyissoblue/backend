@@ -16,12 +16,14 @@ ETF_STRATEGY = f"{STRATEGY}-etf"
 DUAL_STRATEGY = "rps20-60-gt85-ma5w-gt-ma10w-gt-ma20w-v1"
 DUAL_ETF_STRATEGY = f"{DUAL_STRATEGY}-etf"
 WEEKLY_STRATEGY = "rps60-gt85-ma5w-gt-ma10w-gt-ma20w-above-long-v1"
+WEEKLY_ETF_STRATEGY = f"{WEEKLY_STRATEGY}-etf"
+WEEKLY_STRATEGIES = (WEEKLY_STRATEGY, WEEKLY_ETF_STRATEGY)
 FIELDS = ["rps200", "rps_120", "rps_60", "close", "ma5w", "ma10w"]
 DUAL_FIELDS = ["rps20", "rps60", "close", "ma5w", "ma10w", "ma20w"]
 
 
 def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
-    dual = strategy in (DUAL_STRATEGY, DUAL_ETF_STRATEGY, WEEKLY_STRATEGY)
+    dual = strategy in (DUAL_STRATEGY, DUAL_ETF_STRATEGY, *WEEKLY_STRATEGIES)
     table = "trend_pool_dual_member" if dual else "trend_pool_member"
     order = "m.rps60 DESC, m.rps20 DESC" if dual else "m.rps200 DESC"
     with connection() as conn:
@@ -60,7 +62,7 @@ def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
 
 
 def save_snapshot(day: date, rows: pd.DataFrame, eligible: int, *, strategy: str = STRATEGY) -> int:
-    dual = strategy in (DUAL_STRATEGY, DUAL_ETF_STRATEGY, WEEKLY_STRATEGY)
+    dual = strategy in (DUAL_STRATEGY, DUAL_ETF_STRATEGY, *WEEKLY_STRATEGIES)
     table = "trend_pool_dual_member" if dual else "trend_pool_member"
     prices = rows[DUAL_FIELDS if dual else FIELDS].apply(pd.to_numeric, errors="raise")
     if dual:
@@ -70,7 +72,7 @@ def save_snapshot(day: date, rows: pd.DataFrame, eligible: int, *, strategy: str
             & prices.ma5w.gt(prices.ma10w)
             & prices.ma10w.gt(prices.ma20w)
         )
-        if strategy == WEEKLY_STRATEGY:
+        if strategy in WEEKLY_STRATEGIES:
             valid &= rows[["ma60w", "ma120w", "ma200w"]].lt(prices.ma5w, axis=0).all(axis=1)
         else:
             valid &= prices.rps20.gt(85)

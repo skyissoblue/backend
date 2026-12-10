@@ -11,14 +11,19 @@ import pandas as pd
 from .database import load_stocks
 from .etf_trend import daily_metrics
 from .tdx_daily import qualify
-from .trend_pool import DUAL_ETF_STRATEGY, DUAL_FIELDS, DUAL_STRATEGY, WEEKLY_STRATEGY, read_history, save_snapshot
+from .trend_pool import DUAL_ETF_STRATEGY, DUAL_FIELDS, DUAL_STRATEGY, WEEKLY_ETF_STRATEGY, WEEKLY_STRATEGY, read_history, save_snapshot
 
 
-def backfill(folder: Path, start: date, through: date, *, weekly: bool = False) -> None:
+def backfill(folder: Path, start: date, through: date, *, weekly: bool = False, asset: str = "all") -> None:
     days = pd.date_range(start, through)
     if days.empty:
         raise ValueError("empty date range")
-    strategies = (WEEKLY_STRATEGY,) if weekly else (DUAL_STRATEGY, DUAL_ETF_STRATEGY)
+    stock_strategy, etf_strategy = (
+        (WEEKLY_STRATEGY, WEEKLY_ETF_STRATEGY) if weekly else (DUAL_STRATEGY, DUAL_ETF_STRATEGY)
+    )
+    strategies = {
+        "stock": (stock_strategy,), "etf": (etf_strategy,), "all": (stock_strategy, etf_strategy),
+    }[asset]
     fields = [*DUAL_FIELDS, "ma60w", "ma120w", "ma200w"] if weekly else DUAL_FIELDS
     periods = (5, 10, 20, 60, 120, 200) if weekly else (5, 10, 20)
     existing = {
@@ -27,12 +32,13 @@ def backfill(folder: Path, start: date, through: date, *, weekly: bool = False) 
     }
     universe = {}
     for stock in load_stocks():
-        if weekly and stock["board"] == "ETF":
+        is_etf = stock["board"] == "ETF"
+        if (etf_strategy if is_etf else stock_strategy) not in strategies:
             continue
         symbol = qualify(stock["code"])
         path = folder / f"{symbol}.parquet"
         if path.is_file():
-            universe[symbol] = stock["board"] == "ETF"
+            universe[symbol] = is_etf
     if not universe:
         raise LookupError("no cached stocks or ETFs")
     symbols = np.asarray([f"{s[2:]}.{s[:2].upper()}" for s in universe])
@@ -55,7 +61,7 @@ def backfill(folder: Path, start: date, through: date, *, weekly: bool = False) 
             for i in range(stop - 1, first - 1, -1):
                 day = days[i].date()
                 for strategy in strategies:
-                    pool = etfs if strategy == DUAL_ETF_STRATEGY else ~etfs
+                    pool = etfs if strategy == etf_strategy else ~etfs
                     if day in existing[strategy]:
                         continue
                     values = block[pool, i - first]
@@ -76,7 +82,7 @@ def backfill(folder: Path, start: date, through: date, *, weekly: bool = False) 
                         mask &= f.rps20.gt(85)
                     matched = f[mask]
                     save_snapshot(day, matched, eligible, strategy=strategy)
-                    print(day, "ETF" if strategy == DUAL_ETF_STRATEGY else "stock", eligible, len(matched), flush=True)
+                    print(day, "ETF" if strategy == etf_strategy else "stock", eligible, len(matched), flush=True)
         del metrics
 
 
@@ -85,9 +91,10 @@ def main():
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     parser.add_argument("--through", type=date.fromisoformat, required=True)
     parser.add_argument("--weekly", action="store_true")
+    parser.add_argument("--asset", choices=("all", "stock", "etf"), default="all")
     args = parser.parse_args()
     folder = Path(getenv("TDX_DATASET_DIR", "/data/qfq-kline-data")) / "qfq"
-    backfill(folder, args.start, args.through, weekly=args.weekly)
+    backfill(folder, args.start, args.through, weekly=args.weekly, asset=args.asset)
 
 
 if __name__ == "__main__":

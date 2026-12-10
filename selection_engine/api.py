@@ -267,14 +267,14 @@ def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_
 @app.get("/api/etf-trend")
 def etf_trend(day: str | None = None, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     from datetime import date
-    from .trend_pool import DUAL_ETF_STRATEGY, read_history
+    from .trend_pool import WEEKLY_ETF_STRATEGY, read_history
 
     try:
         requested = date.fromisoformat(day) if day is not None else None
     except ValueError as error:
         raise HTTPException(status_code=422, detail="invalid trading date") from error
     try:
-        result = read_history(requested, strategy=DUAL_ETF_STRATEGY)
+        result = read_history(requested, strategy=WEEKLY_ETF_STRATEGY)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     history = result["history"]
