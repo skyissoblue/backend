@@ -72,7 +72,8 @@ def backfill(folder: Path, start: date, through: date, *, weekly: bool = False, 
                     f["symbol"] = symbols[pool][fresh]
                     keys = ["rps20", "rps60"]
                     f[keys] = f[keys].rank(pct=True) * 100
-                    eligible = int(f[fields].notna().all(axis=1).sum())
+                    required = [key for key in fields if not weekly or key != "rps20"]
+                    eligible = int(f[required].notna().all(axis=1).sum())
                     if not eligible:
                         continue
                     mask = f.rps60.gt(85) & f.ma5w.gt(f.ma10w) & f.ma10w.gt(f.ma20w)
