@@ -43,7 +43,7 @@ def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
             index = days.index(selected)
             previous = days[index + 1] if index + 1 < len(days) else None
             cursor.execute(
-                f"SELECT m.*, COALESCE(s.name,m.symbol) AS name FROM {table} m "
+                f"SELECT m.*, COALESCE(s.name,m.symbol) AS name, s.industry FROM {table} m "
                 "LEFT JOIN stocks s ON s.code=LEFT(m.symbol,6) "
                 f"WHERE m.strategy=%s AND m.trade_date IN (%s,%s) ORDER BY {order}, m.symbol",
                 (strategy, selected, previous),
