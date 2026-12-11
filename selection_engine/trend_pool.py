@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 from datetime import date
+from os import getenv
+from pathlib import Path
 import re
 import sys
 
@@ -20,6 +22,39 @@ WEEKLY_ETF_STRATEGY = f"{WEEKLY_STRATEGY}-etf"
 WEEKLY_STRATEGIES = (WEEKLY_STRATEGY, WEEKLY_ETF_STRATEGY)
 FIELDS = ["rps200", "rps_120", "rps_60", "close", "ma5w", "ma10w"]
 DUAL_FIELDS = ["rps20", "rps60", "close", "ma5w", "ma10w", "ma20w"]
+
+
+def exit_day_metrics(rows: list[dict], day: date) -> list[dict]:
+    folder = Path(getenv("TDX_DATASET_DIR", "/data/qfq-kline-data"))
+    target = pd.Timestamp(day)
+    snapshot_path = folder / "selection-latest.parquet"
+    ranks = {}
+    if snapshot_path.is_file():
+        snapshot = pd.read_parquet(snapshot_path, columns=["date", "symbol", "rps_20", "rps_60"])
+        ranks = snapshot.loc[snapshot.date.eq(target)].set_index("symbol").to_dict("index")
+    periods = (5, 10, 20, 60, 120, 200)
+    output = []
+    for row in rows:
+        code, exchange = row["symbol"].split(".")
+        symbol = exchange.lower() + code
+        metrics = {"close": None, "rps20": None, "rps60": None}
+        metrics.update({f"ma{period}w": None for period in periods})
+        path = folder / "qfq" / f"{symbol}.parquet"
+        if path.is_file():
+            close = (pd.read_parquet(path, columns=["date", "close"])
+                     .set_index("date").close.sort_index().loc[:target].dropna())
+            if not close.empty and close.index[-1] == target:
+                metrics["close"] = float(close.iloc[-1])
+                weekly = close.groupby(close.index.to_period("W-FRI")).last()
+                for period in periods:
+                    if len(weekly) >= period:
+                        metrics[f"ma{period}w"] = float(weekly.iloc[-period:].mean())
+        for field in ("rps20", "rps60"):
+            value = ranks.get(symbol, {}).get(f"rps_{field[3:]}")
+            if value is not None and np.isfinite(value):
+                metrics[field] = float(value)
+        output.append({**row, **metrics, "trade_date": day})
+    return output
 
 
 def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
@@ -57,8 +92,11 @@ def read_history(day: date | None = None, *, strategy: str = STRATEGY) -> dict:
     prior_codes = {row["symbol"] for row in prior}
     for row in current:
         row["is_new"] = previous is not None and row["symbol"] not in prior_codes
+    exited = [row for row in prior if row["symbol"] not in current_codes]
+    if strategy == WEEKLY_STRATEGY and exited:
+        exited = exit_day_metrics(exited, selected)
     return {"history": history, "date": selected, "previous": previous,
-            "members": current, "exited": [row for row in prior if row["symbol"] not in current_codes]}
+            "members": current, "exited": exited}
 
 
 def save_snapshot(day: date, rows: pd.DataFrame, eligible: int, *, strategy: str = STRATEGY) -> int:
