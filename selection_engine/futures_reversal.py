@@ -24,11 +24,12 @@ def two_hour_bars(bars, calendar):
     bars["pair"] = groups.cumcount() // 2
     bars["timestamp"] = bars.index
     merged = bars.groupby(["day", "pair"], sort=False).agg(
+        Open=("Open", "first"), Volume=("Volume", "sum"),
         Close=("Close", "last"), High=("High", "max"), Low=("Low", "min"),
         timestamp=("timestamp", "last"), count=("Close", "size"),
     )
     complete = merged["count"].eq(2) | merged.timestamp.dt.strftime("%H:%M").eq("15:00")
-    return merged.loc[complete].set_index("timestamp")[["Close", "High", "Low"]]
+    return merged.loc[complete].set_index("timestamp")[["Open", "High", "Low", "Close", "Volume"]]
 
 
 def divergence(bars):
@@ -100,9 +101,9 @@ def main():
     if not symbols:
         raise RuntimeError("No TDX futures products")
     result = {"period": period, "updated_at": now.isoformat(timespec="seconds"),
-              "eligible": 0, "bottom": [], "top": []}
+              "eligible": 0, "bottom": [], "top": [], "bars": {}}
     codes = list(symbols)
-    fields = ["Close", "High", "Low"]
+    fields = ["Open", "High", "Low", "Close", "Volume"]
     for start in range(0, len(codes), 48):
         batch = codes[start:start+48]
         data = tqs.get_market_data(field_list=fields, stock_list=batch,
@@ -121,8 +122,13 @@ def main():
                 bars = two_hour_bars(bars, trading_days)
             if period == "1w":
                 weeks = bars.groupby(bars.index.to_period("W-FRI"))
-                bars = weeks.agg(Close=("Close", "last"), High=("High", "max"), Low=("Low", "min"))
+                bars = weeks.agg(Open=("Open", "first"), High=("High", "max"),
+                                 Low=("Low", "min"), Close=("Close", "last"), Volume=("Volume", "sum"))
                 bars.index = bars.index.to_timestamp(how="end").normalize()
+            result["bars"][code] = [
+                {"date": timestamp.isoformat(), **{key.lower(): float(value) for key, value in row.items()}}
+                for timestamp, row in bars.tail(240).iterrows()
+            ]
             if len(bars) < 35:
                 continue
             result["eligible"] += 1

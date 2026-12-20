@@ -264,8 +264,7 @@ def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
-@app.get("/api/futures-reversal")
-def futures_reversal(period: str, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+def _futures_period_snapshot(period: str) -> dict[str, Any]:
     if period not in ("30m", "60m", "120m", "1d", "1w"):
         raise HTTPException(status_code=422, detail="不支持的期货周期")
     try:
@@ -273,6 +272,21 @@ def futures_reversal(period: str, user: dict = Depends(get_current_user)) -> dic
             return json.load(snapshot)
     except FileNotFoundError as error:
         raise HTTPException(status_code=503, detail="期货反转数据尚未发布") from error
+
+
+@app.get("/api/futures-reversal")
+def futures_reversal(period: str, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    snapshot = _futures_period_snapshot(period)
+    snapshot.pop("bars", None)
+    return snapshot
+
+
+@app.get("/api/futures/{symbol}/kline")
+def futures_kline(symbol: str, period: str = "1d", user: dict = Depends(get_current_user)) -> list[dict]:
+    bars = _futures_period_snapshot(period).get("bars", {}).get(symbol.upper())
+    if not bars:
+        raise HTTPException(status_code=404, detail="该品种暂无此周期的期货 K 线")
+    return bars
 
 
 @app.get("/api/futures-trend")
