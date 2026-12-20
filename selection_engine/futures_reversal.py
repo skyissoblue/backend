@@ -32,30 +32,6 @@ def two_hour_bars(bars, calendar):
     return merged.loc[complete].set_index("timestamp")[["Open", "High", "Low", "Close", "Volume"]]
 
 
-def dif_divergence(prices, dif, *, bullish):
-    """Compare a fresh extreme with the latest confirmed two-bar swing."""
-    current = len(prices) - 1
-    sign = 1 if bullish else -1
-    extremes = prices * sign
-    for previous in range(current - 3, 1, -1):
-        price = extremes.iloc[previous]
-        neighbors = extremes.iloc[previous - 2:previous + 3].drop(extremes.index[previous])
-        if not (price < neighbors).all():
-            continue
-        latest_price = extremes.iloc[current]
-        if latest_price >= price or latest_price > extremes.iloc[previous + 1:current].min():
-            return None
-        if sign * dif.iloc[current] <= sign * dif.iloc[previous]:
-            return None
-        return dict(
-            previous_cross=prices.index[previous].isoformat(),
-            cross=prices.index[current].isoformat(), previous_price=float(prices.iloc[previous]),
-            price=float(prices.iloc[current]), previous_dif=float(dif.iloc[previous]),
-            dif=float(dif.iloc[current]),
-        )
-    return None
-
-
 def macd_dif(close):
     return close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
 
@@ -65,21 +41,30 @@ def macd_above_signal(dif):
     return spread.where(spread.ne(0)).ffill().gt(0)
 
 
-def dif_bottom_since_golden_cross(lows, dif):
-    direction = macd_above_signal(dif)
-    golden = direction & ~direction.shift(fill_value=False)
-    earlier = golden.iloc[1:-1]
-    if not earlier.any():
+def dif_swing_divergence(prices, dif, direction, *, bullish):
+    """Require a break of the full swing that preceded the reference cross."""
+    crosses = direction.ne(direction.shift()).iloc[1:-1]
+    dates = crosses[crosses].index
+    matching = [day for day in dates if bool(direction.loc[day]) == bullish]
+    if not matching:
         return None
-    previous = earlier[earlier].index[-1]
-    current = lows.index[-1]
-    prior_low = lows.loc[previous:current].iloc[:-1].min()
-    if lows.loc[current] >= prior_low or dif.loc[current] <= dif.loc[previous]:
+    reference = matching[-1]
+    preceding = dates[dates < reference]
+    if preceding.empty:
+        return None
+    start = preceding[-1]
+    current = prices.index[-1]
+    sign = 1 if bullish else -1
+    price_date = (sign * prices.loc[start:current].iloc[:-1]).idxmin()
+    if sign * prices.loc[current] >= sign * prices.loc[price_date]:
+        return None
+    if sign * dif.loc[current] <= sign * dif.loc[reference]:
         return None
     return dict(
-        previous_cross=previous.isoformat(), cross=current.isoformat(),
-        previous_price=float(lows.loc[previous]), price=float(lows.loc[current]),
-        previous_dif=float(dif.loc[previous]), dif=float(dif.loc[current]),
+        previous_cross=reference.isoformat(), cross=current.isoformat(),
+        reference_price_date=price_date.isoformat(),
+        previous_price=float(prices.loc[price_date]), price=float(prices.loc[current]),
+        previous_dif=float(dif.loc[reference]), dif=float(dif.loc[current]),
     )
 
 
@@ -183,12 +168,13 @@ def main():
                 continue
             result["eligible"] += 1
             dif = macd_dif(bars.Close)
-            for side, early in (
-                ("dif_bottom", dif_bottom_since_golden_cross(bars.Low, dif)),
-                ("dif_top", dif_divergence(bars.High, dif, bullish=False)),
-            ):
-                if early:
-                    result[side].append(dict(symbol=code, name=symbols[code], **early))
+            direction = macd_above_signal(dif)
+            bottom = dif_swing_divergence(bars.Low, dif, direction, bullish=True)
+            top = dif_swing_divergence(bars.High, dif, direction, bullish=False)
+            # OHLC cannot establish which side broke first on a double break.
+            if bool(bottom) != bool(top):
+                side, early = ("dif_bottom", bottom) if bottom else ("dif_top", top)
+                result[side].append(dict(symbol=code, name=symbols[code], **early))
             signal = divergence(bars, dif)
             if signal:
                 result[signal["side"]].append(dict(symbol=code, name=symbols[code], **signal))
