@@ -55,8 +55,9 @@ def dif_swing_divergence(prices, dif, direction, *, bullish):
     start = preceding[-1]
     current = prices.index[-1]
     sign = 1 if bullish else -1
-    price_date = (sign * prices.loc[start:current].iloc[:-1]).idxmin()
-    if sign * prices.loc[current] >= sign * prices.loc[price_date]:
+    price_date = (sign * prices.loc[start:reference]).idxmin()
+    prior_extreme = (sign * prices.loc[start:current].iloc[:-1]).min()
+    if sign * prices.loc[current] >= prior_extreme:
         return None
     if sign * dif.loc[current] <= sign * dif.loc[reference]:
         return None
