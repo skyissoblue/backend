@@ -73,7 +73,8 @@ def dif_bottom_since_golden_cross(lows, dif):
         return None
     previous = earlier[earlier].index[-1]
     current = lows.index[-1]
-    if lows.loc[current] >= lows.loc[previous] or dif.loc[current] <= dif.loc[previous]:
+    prior_low = lows.loc[previous:current].iloc[:-1].min()
+    if lows.loc[current] >= prior_low or dif.loc[current] <= dif.loc[previous]:
         return None
     return dict(
         previous_cross=previous.isoformat(), cross=current.isoformat(),
