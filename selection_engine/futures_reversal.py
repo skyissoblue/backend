@@ -32,11 +32,38 @@ def two_hour_bars(bars, calendar):
     return merged.loc[complete].set_index("timestamp")[["Open", "High", "Low", "Close", "Volume"]]
 
 
-def divergence(bars):
+def dif_bottom_divergence(bars, dif):
+    """Compare a fresh low with the latest confirmed two-bar swing low."""
+    lows = bars.Low
+    current = len(lows) - 1
+    for previous in range(current - 3, 1, -1):
+        price = lows.iloc[previous]
+        neighbors = lows.iloc[previous - 2:previous + 3].drop(lows.index[previous])
+        if not (price < neighbors).all():
+            continue
+        latest_price = lows.iloc[current]
+        if latest_price >= price or latest_price > lows.iloc[previous + 1:current].min():
+            return None
+        if dif.iloc[current] <= dif.iloc[previous]:
+            return None
+        return dict(
+            previous_cross=bars.index[previous].isoformat(),
+            cross=bars.index[current].isoformat(), previous_price=float(price),
+            price=float(latest_price), previous_dif=float(dif.iloc[previous]),
+            dif=float(dif.iloc[current]),
+        )
+    return None
+
+
+def macd_dif(close):
+    return close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+
+
+def divergence(bars, dif=None):
     if len(bars) < 35:
         return None
-    close = bars.Close
-    dif = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    if dif is None:
+        dif = macd_dif(bars.Close)
     spread = dif - dif.ewm(span=9, adjust=False).mean()
     direction = spread.where(spread.ne(0)).ffill().gt(0)
     crosses = [i for i in range(1, len(bars)) if direction.iloc[i] != direction.iloc[i - 1]]
@@ -101,7 +128,7 @@ def main():
     if not symbols:
         raise RuntimeError("No TDX futures products")
     result = {"period": period, "updated_at": now.isoformat(timespec="seconds"),
-              "eligible": 0, "bottom": [], "top": [], "bars": {}}
+              "eligible": 0, "bottom": [], "top": [], "dif_bottom": [], "bars": {}}
     codes = list(symbols)
     fields = ["Open", "High", "Low", "Close", "Volume"]
     for start in range(0, len(codes), 48):
@@ -132,12 +159,16 @@ def main():
             if len(bars) < 35:
                 continue
             result["eligible"] += 1
-            signal = divergence(bars)
+            dif = macd_dif(bars.Close)
+            early = dif_bottom_divergence(bars, dif)
+            if early:
+                result["dif_bottom"].append(dict(symbol=code, name=symbols[code], **early))
+            signal = divergence(bars, dif)
             if signal:
                 result[signal["side"]].append(dict(symbol=code, name=symbols[code], **signal))
     if not result["eligible"]:
         raise RuntimeError(f"No eligible {period} futures series")
-    for side in ("bottom", "top"):
+    for side in ("bottom", "top", "dif_bottom"):
         result[side].sort(key=lambda row: row["cross"], reverse=True)
     path = Path(output)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
