@@ -264,6 +264,17 @@ def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
+@app.get("/api/futures-reversal")
+def futures_reversal(period: str, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    if period not in ("30m", "60m", "120m", "1d", "1w"):
+        raise HTTPException(status_code=422, detail="不支持的期货周期")
+    try:
+        with open(f"/data/futures-reversal-{period}.json", encoding="utf-8") as snapshot:
+            return json.load(snapshot)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail="期货反转数据尚未发布") from error
+
+
 @app.get("/api/futures-trend")
 def futures_trend(user: dict = Depends(get_current_user)) -> dict[str, Any]:
     path = os.getenv("FUTURES_TREND_SNAPSHOT", "/data/futures-trend.json")
