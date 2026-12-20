@@ -60,13 +60,34 @@ def macd_dif(close):
     return close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
 
 
+def macd_above_signal(dif):
+    spread = dif - dif.ewm(span=9, adjust=False).mean()
+    return spread.where(spread.ne(0)).ffill().gt(0)
+
+
+def dif_bottom_since_golden_cross(lows, dif):
+    direction = macd_above_signal(dif)
+    golden = direction & ~direction.shift(fill_value=False)
+    earlier = golden.iloc[1:-1]
+    if not earlier.any():
+        return None
+    previous = earlier[earlier].index[-1]
+    current = lows.index[-1]
+    if lows.loc[current] >= lows.loc[previous] or dif.loc[current] <= dif.loc[previous]:
+        return None
+    return dict(
+        previous_cross=previous.isoformat(), cross=current.isoformat(),
+        previous_price=float(lows.loc[previous]), price=float(lows.loc[current]),
+        previous_dif=float(dif.loc[previous]), dif=float(dif.loc[current]),
+    )
+
+
 def divergence(bars, dif=None):
     if len(bars) < 35:
         return None
     if dif is None:
         dif = macd_dif(bars.Close)
-    spread = dif - dif.ewm(span=9, adjust=False).mean()
-    direction = spread.where(spread.ne(0)).ffill().gt(0)
+    direction = macd_above_signal(dif)
     crosses = [i for i in range(1, len(bars)) if direction.iloc[i] != direction.iloc[i - 1]]
     if len(crosses) < 4:
         return None
@@ -161,11 +182,10 @@ def main():
                 continue
             result["eligible"] += 1
             dif = macd_dif(bars.Close)
-            for side, prices, bullish in (
-                ("dif_bottom", bars.Low, True),
-                ("dif_top", bars.High, False),
+            for side, early in (
+                ("dif_bottom", dif_bottom_since_golden_cross(bars.Low, dif)),
+                ("dif_top", dif_divergence(bars.High, dif, bullish=False)),
             ):
-                early = dif_divergence(prices, dif, bullish=bullish)
                 if early:
                     result[side].append(dict(symbol=code, name=symbols[code], **early))
             signal = divergence(bars, dif)
