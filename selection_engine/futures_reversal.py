@@ -32,24 +32,25 @@ def two_hour_bars(bars, calendar):
     return merged.loc[complete].set_index("timestamp")[["Open", "High", "Low", "Close", "Volume"]]
 
 
-def dif_bottom_divergence(bars, dif):
-    """Compare a fresh low with the latest confirmed two-bar swing low."""
-    lows = bars.Low
-    current = len(lows) - 1
+def dif_divergence(prices, dif, *, bullish):
+    """Compare a fresh extreme with the latest confirmed two-bar swing."""
+    current = len(prices) - 1
+    sign = 1 if bullish else -1
+    extremes = prices * sign
     for previous in range(current - 3, 1, -1):
-        price = lows.iloc[previous]
-        neighbors = lows.iloc[previous - 2:previous + 3].drop(lows.index[previous])
+        price = extremes.iloc[previous]
+        neighbors = extremes.iloc[previous - 2:previous + 3].drop(extremes.index[previous])
         if not (price < neighbors).all():
             continue
-        latest_price = lows.iloc[current]
-        if latest_price >= price or latest_price > lows.iloc[previous + 1:current].min():
+        latest_price = extremes.iloc[current]
+        if latest_price >= price or latest_price > extremes.iloc[previous + 1:current].min():
             return None
-        if dif.iloc[current] <= dif.iloc[previous]:
+        if sign * dif.iloc[current] <= sign * dif.iloc[previous]:
             return None
         return dict(
-            previous_cross=bars.index[previous].isoformat(),
-            cross=bars.index[current].isoformat(), previous_price=float(price),
-            price=float(latest_price), previous_dif=float(dif.iloc[previous]),
+            previous_cross=prices.index[previous].isoformat(),
+            cross=prices.index[current].isoformat(), previous_price=float(prices.iloc[previous]),
+            price=float(prices.iloc[current]), previous_dif=float(dif.iloc[previous]),
             dif=float(dif.iloc[current]),
         )
     return None
@@ -128,7 +129,7 @@ def main():
     if not symbols:
         raise RuntimeError("No TDX futures products")
     result = {"period": period, "updated_at": now.isoformat(timespec="seconds"),
-              "eligible": 0, "bottom": [], "top": [], "dif_bottom": [], "bars": {}}
+              "eligible": 0, "bottom": [], "top": [], "dif_bottom": [], "dif_top": [], "bars": {}}
     codes = list(symbols)
     fields = ["Open", "High", "Low", "Close", "Volume"]
     for start in range(0, len(codes), 48):
@@ -160,15 +161,19 @@ def main():
                 continue
             result["eligible"] += 1
             dif = macd_dif(bars.Close)
-            early = dif_bottom_divergence(bars, dif)
-            if early:
-                result["dif_bottom"].append(dict(symbol=code, name=symbols[code], **early))
+            for side, prices, bullish in (
+                ("dif_bottom", bars.Low, True),
+                ("dif_top", bars.High, False),
+            ):
+                early = dif_divergence(prices, dif, bullish=bullish)
+                if early:
+                    result[side].append(dict(symbol=code, name=symbols[code], **early))
             signal = divergence(bars, dif)
             if signal:
                 result[signal["side"]].append(dict(symbol=code, name=symbols[code], **signal))
     if not result["eligible"]:
         raise RuntimeError(f"No eligible {period} futures series")
-    for side in ("bottom", "top", "dif_bottom"):
+    for side in ("bottom", "top", "dif_bottom", "dif_top"):
         result[side].sort(key=lambda row: row["cross"], reverse=True)
     path = Path(output)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
