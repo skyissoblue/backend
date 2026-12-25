@@ -264,6 +264,22 @@ def trend_pool_history(day: str | None = None, user: dict = Depends(get_current_
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
+@app.get("/api/concept-memberships")
+def concept_memberships(user: dict = Depends(get_current_user)) -> dict[str, list[str]]:
+    import json
+    from os import getenv
+    from pathlib import Path
+
+    path = Path(getenv("CONCEPT_MEMBERSHIPS_FILE", "/data/concept-memberships.json"))
+    try:
+        memberships = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(memberships, dict):
+            raise ValueError("invalid membership mapping")
+        return memberships
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=503, detail="概念成分数据暂不可用") from error
+
+
 def _futures_period_snapshot(period: str) -> dict[str, Any]:
     if period not in ("30m", "60m", "120m", "1d", "1w"):
         raise HTTPException(status_code=422, detail="不支持的期货周期")
